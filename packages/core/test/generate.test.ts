@@ -4,6 +4,7 @@ import { generateManifest } from "@mcpforge/core";
 import type { OpenAPIV3 } from "openapi-types";
 
 const petstorePath = fileURLToPath(new URL("../../../examples/petstore.yaml", import.meta.url));
+const readingListsPath = fileURLToPath(new URL("./reading-lists.yaml", import.meta.url));
 
 describe("generateManifest", () => {
   it("compiles an OpenAPI document into a tool manifest", async () => {
@@ -42,6 +43,39 @@ describe("generateManifest", () => {
       type: "object",
       required: ["body"],
     });
+  });
+
+  it("uses OpenAPI 3.1 paths, not webhooks, and resolves server and operation defaults", async () => {
+    const manifest = await generateManifest(readingListsPath);
+    expect(manifest.baseUrl).toBe("https://example.com/v1");
+    expect(manifest.securitySchemes).toEqual({ catalog: { type: "http", scheme: "bearer" } });
+    expect(manifest.tools.map((tool) => tool.name).sort()).toEqual(["addEntry", "editList"]);
+    for (const tool of manifest.tools) {
+      expect(tool.parameters).toMatchObject([
+        { name: "id", in: "path", required: true, schema: { type: "integer" } },
+      ]);
+      expect(tool.inputSchema.required).toContain("id");
+    }
+    expect(manifest.tools.find((tool) => tool.name === "addEntry")?.security).toEqual([{ catalog: [] }]);
+    expect(manifest.tools.find((tool) => tool.name === "editList")?.security).toEqual([]);
+  });
+
+  it("keeps ref siblings, nullable unions and examples in OpenAPI 3.1 request bodies", async () => {
+    const manifest = await generateManifest(readingListsPath);
+    const add = manifest.tools.find((tool) => tool.name === "addEntry")!;
+    const edit = manifest.tools.find((tool) => tool.name === "editList")!;
+    const added = {
+      oneOf: [{ type: "string", minLength: 1, description: "New title" }, { type: "integer" }],
+    };
+    const edited = {
+      anyOf: [{ type: ["string", "null"], examples: ["Shortlist", null] }, { type: "object" }],
+    };
+    expect(add.requestBody?.schema).toEqual(added);
+    expect(edit.requestBody?.schema).toEqual(edited);
+    expect(add.inputSchema).toMatchObject({ properties: { body: added } });
+    expect(edit.inputSchema).toMatchObject({ properties: { body: edited } });
+    expect(add.inputSchema.required).toContain("body");
+    expect(edit.inputSchema.required).not.toContain("body");
   });
 
   it("filters operations by tag", async () => {
